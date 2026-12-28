@@ -44,6 +44,7 @@ app.use(
 
 const allowedOrigins = [
   process.env.FRONTEND_URL,
+  "https://kalvium-ckb-student-placement-management-8sdp.onrender.com",
   "http://localhost:5173",
 ].filter(Boolean);
 
@@ -51,15 +52,41 @@ app.use(
   cors({
     origin(origin, callback) {
       // Allow server-to-server and same-origin requests
-      if (!origin || allowedOrigins.includes(origin)) {
+      if (!origin) {
         return callback(null, true);
       }
 
-      return callback(
-        new Error("Not allowed by CORS: " + origin)
+      const normalizedOrigin = origin.replace(/\/$/, "");
+
+      const isAllowed = allowedOrigins.some(
+        (allowedOrigin) =>
+          allowedOrigin.replace(/\/$/, "") === normalizedOrigin
       );
+
+      if (isAllowed) {
+        return callback(null, true);
+      }
+
+      console.error("Blocked CORS origin:", origin);
+
+      return callback(new Error("Not allowed by CORS"));
     },
+
     credentials: true,
+
+    methods: [
+      "GET",
+      "POST",
+      "PUT",
+      "PATCH",
+      "DELETE",
+      "OPTIONS",
+    ],
+
+    allowedHeaders: [
+      "Content-Type",
+      "Authorization",
+    ],
   })
 );
 
@@ -96,7 +123,10 @@ app.get("/health/firebase", async (req, res) => {
       message: "Firebase connection successful",
     });
   } catch (error) {
-    console.error("Firebase health check failed:", error.message);
+    console.error(
+      "Firebase health check failed:",
+      error.message
+    );
 
     res.status(500).json({
       success: false,
@@ -124,7 +154,10 @@ app.use(express.static(clientDistPath));
 // ============================================
 
 app.get("/{*path}", (req, res, next) => {
-  if (req.path.startsWith("/api/") || req.path.startsWith("/health")) {
+  if (
+    req.path.startsWith("/api/") ||
+    req.path.startsWith("/health")
+  ) {
     return next();
   }
 
@@ -167,6 +200,7 @@ const server = app.listen(PORT, "0.0.0.0", () => {
   console.log(`Server running on port ${PORT}`);
   console.log(`Environment: ${process.env.NODE_ENV}`);
   console.log("Firebase Admin initialized:", admin.apps.length > 0);
+  console.log("Allowed frontend origins:", allowedOrigins);
   console.log("----------------------------------------");
 });
 
@@ -180,6 +214,7 @@ process.on("unhandledRejection", (reason) => {
 
 process.on("uncaughtException", (error) => {
   console.error("Uncaught exception:", error);
+
   server.close(() => {
     process.exit(1);
   });
