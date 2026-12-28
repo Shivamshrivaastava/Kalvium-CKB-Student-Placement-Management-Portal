@@ -1,74 +1,188 @@
 
-import admin from "firebase-admin";
+import express from "express";
+import path from "path";
+import { fileURLToPath } from "url";
+import helmet from "helmet";
+import cors from "cors";
+import admin from "./config/firebaseAdmin.js";
 
-const projectId = process.env.FIREBASE_PROJECT_ID?.trim();
-const clientEmail = process.env.FIREBASE_CLIENT_EMAIL
-  ?.trim()
-  .replace(/^["']|["']$/g, "");
+// ============================================
+// 1. Initialize Express
+// ============================================
 
-const storageBucket = process.env.FIREBASE_STORAGE_BUCKET
-  ?.trim()
-  .replace(/^["']|["']$/g, "");
+const app = express();
 
-function normalizePrivateKey(value) {
-  if (!value) return "";
+const PORT = process.env.PORT || 10000;
 
-  return value
-    .trim()
-    .replace(/^["']|["']$/g, "")
-    .replace(/\\r\\n/g, "\n")
-    .replace(/\\n/g, "\n")
-    .replace(/\r\n/g, "\n")
-    .trim();
-}
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
 
-const privateKey = normalizePrivateKey(
-  process.env.FIREBASE_PRIVATE_KEY
+const clientDistPath = path.resolve(
+  __dirname,
+  "../client/dist"
 );
 
-// Validate Firebase configuration
-if (!projectId || !clientEmail || !privateKey || !storageBucket) {
-  throw new Error(
-    "Firebase Admin configuration is incomplete. Check Render environment variables."
-  );
-}
+// ============================================
+// 2. Security middleware
+// ============================================
 
-if (projectId !== "full-stack-project-64671") {
-  throw new Error("Firebase project ID mismatch.");
-}
+app.use(
+  helmet({
+    crossOriginOpenerPolicy: {
+      policy: "same-origin-allow-popups",
+    },
+    crossOriginResourcePolicy: {
+      policy: "cross-origin",
+    },
+    contentSecurityPolicy: false,
+  })
+);
 
-// Validate PEM formatting without logging the key
-if (
-  !privateKey.startsWith("-----BEGIN PRIVATE KEY-----") ||
-  !privateKey.endsWith("-----END PRIVATE KEY-----")
-) {
-  throw new Error(
-    "FIREBASE_PRIVATE_KEY has invalid PEM formatting. Check the Render environment variable."
-  );
-}
+// ============================================
+// 3. CORS configuration
+// ============================================
 
-// Initialize Firebase Admin once
-if (!admin.apps.length) {
-  admin.initializeApp({
-    credential: admin.credential.cert({
-      projectId,
-      clientEmail,
-      privateKey,
-    }),
-    storageBucket,
+const allowedOrigins = [
+  process.env.FRONTEND_URL,
+  "http://localhost:5173",
+].filter(Boolean);
+
+app.use(
+  cors({
+    origin(origin, callback) {
+      // Allow server-to-server and same-origin requests
+      if (!origin || allowedOrigins.includes(origin)) {
+        return callback(null, true);
+      }
+
+      return callback(
+        new Error("Not allowed by CORS: " + origin)
+      );
+    },
+    credentials: true,
+  })
+);
+
+// ============================================
+// 4. Request parsing
+// ============================================
+
+app.use(express.json({ limit: "10mb" }));
+app.use(express.urlencoded({ extended: true }));
+
+// ============================================
+// 5. Health check
+// ============================================
+
+app.get("/health", (req, res) => {
+  res.status(200).json({
+    success: true,
+    message: "Kalvium Portal API is running",
+    environment: process.env.NODE_ENV,
+    timestamp: new Date().toISOString(),
   });
-}
+});
 
-const db = admin.firestore();
-const bucket = admin.storage().bucket();
+// ============================================
+// 6. Firebase health check
+// ============================================
 
-// Shared Firebase Admin services
-export function getAdmin() {
-  return {
-    admin,
-    db,
-    bucket,
-  };
-}
+app.get("/health/firebase", async (req, res) => {
+  try {
+    await admin.firestore().collection("staff").limit(1).get();
 
-export default admin;
+    res.status(200).json({
+      success: true,
+      message: "Firebase connection successful",
+    });
+  } catch (error) {
+    console.error("Firebase health check failed:", error.message);
+
+    res.status(500).json({
+      success: false,
+      message: "Firebase connection failed",
+    });
+  }
+});
+
+// ============================================
+// 7. API routes
+// ============================================
+
+const { default: apiRouter } = await import("./routes/api.js");
+
+app.use("/api", apiRouter);
+
+// ============================================
+// 8. Serve React production frontend
+// ============================================
+
+app.use(express.static(clientDistPath));
+
+// ============================================
+// 9. React SPA fallback
+// ============================================
+
+app.get("/{*path}", (req, res, next) => {
+  if (req.path.startsWith("/api/") || req.path.startsWith("/health")) {
+    return next();
+  }
+
+  res.sendFile(
+    path.join(clientDistPath, "index.html"),
+    (error) => {
+      if (error) next(error);
+    }
+  );
+});
+
+// ============================================
+// 10. Global error handler
+// ============================================
+
+app.use((error, req, res, next) => {
+  console.error("Server error:", error.message);
+
+  if (res.headersSent) {
+    return next(error);
+  }
+
+  res.status(error.status || 500).json({
+    success: false,
+    message:
+      process.env.NODE_ENV === "production"
+        ? "Internal server error"
+        : error.message,
+  });
+});
+
+// ============================================
+// 11. Start server
+// ============================================
+
+const server = app.listen(PORT, "0.0.0.0", () => {
+  console.log("----------------------------------------");
+  console.log("Kalvium Student & Placement Portal");
+  console.log("----------------------------------------");
+  console.log(`Server running on port ${PORT}`);
+  console.log(`Environment: ${process.env.NODE_ENV}`);
+  console.log("Firebase Admin initialized:", admin.apps.length > 0);
+  console.log("----------------------------------------");
+});
+
+// ============================================
+// 12. Handle unexpected errors
+// ============================================
+
+process.on("unhandledRejection", (reason) => {
+  console.error("Unhandled promise rejection:", reason);
+});
+
+process.on("uncaughtException", (error) => {
+  console.error("Uncaught exception:", error);
+  server.close(() => {
+    process.exit(1);
+  });
+});
+
+export default app;
