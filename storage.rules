@@ -1,0 +1,7 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+    // All private uploads are mediated by the Express backend using Firebase Admin.
+    match /{allPaths=**} { allow read, write: if false; }
+  }
+}

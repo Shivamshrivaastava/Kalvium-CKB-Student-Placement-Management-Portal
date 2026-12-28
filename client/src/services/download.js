@@ -1,0 +1,1 @@
+import api from './api';export async function downloadExport(type){const blob=await api.get(`/exports/${type}`,{responseType:'blob'});const url=URL.createObjectURL(blob);const a=document.createElement('a');a.href=url;a.download=`${type}-export.csv`;document.body.appendChild(a);a.click();a.remove();URL.revokeObjectURL(url)}
